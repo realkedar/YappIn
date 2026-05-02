@@ -3,6 +3,10 @@
   "name": "LinkedIn Feed Text Rewriter",
   "version": "0.1.0",
   "description": "Rewrites visible LinkedIn post text.",
+  "background": {
+    "service_worker": "background.js"
+  },
+  "host_permissions": ["https://api.openai.com/*"],
   "content_scripts": [
     {
       "matches": ["https://www.linkedin.com/*"],
