@@ -61,7 +61,7 @@
     return getVisibleText(element).length > 0;
   }
 
-  function collectTextNodes(element, excludeInteractiveText) {
+  function collectTextNodes(element) {
     const textNodes = [];
     const walker = document.createTreeWalker(
       element,
@@ -87,10 +87,7 @@
             return NodeFilter.FILTER_REJECT;
           }
 
-          if (
-            excludeInteractiveText &&
-            parent.closest('a, button, [role="button"], [contenteditable="true"]')
-          ) {
+          if (parent.closest('button, [role="button"], [contenteditable="true"]')) {
             return NodeFilter.FILTER_REJECT;
           }
 
@@ -109,13 +106,25 @@
     return textNodes;
   }
 
+  function selectReplacementTextNode(textNodes) {
+    for (const textNode of textNodes) {
+      if (
+        textNode.parentElement instanceof HTMLElement &&
+        !textNode.parentElement.closest('a')
+      ) {
+        return textNode;
+      }
+    }
+
+    return textNodes[0];
+  }
+
   function replaceTextNodes(textNodes, replacementText) {
-    let hasAssignedReplacement = false;
+    const replacementTarget = selectReplacementTextNode(textNodes);
 
     for (const textNode of textNodes) {
-      if (!hasAssignedReplacement) {
+      if (textNode === replacementTarget) {
         textNode.nodeValue = replacementText;
-        hasAssignedReplacement = true;
       } else {
         textNode.nodeValue = '';
       }
@@ -135,11 +144,7 @@
       return;
     }
 
-    let textNodes = collectTextNodes(element, true);
-
-    if (textNodes.length === 0) {
-      textNodes = collectTextNodes(element, false);
-    }
+    const textNodes = collectTextNodes(element);
 
     if (textNodes.length === 0) {
       return;
