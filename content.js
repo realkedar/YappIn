@@ -63,6 +63,33 @@
     return performance.now() < ignoreUntil;
   }
 
+  function getPrimaryPostTextElement(element) {
+    if (!(element instanceof HTMLElement)) {
+      return null;
+    }
+
+    let primaryElement = element.matches(POST_TEXT_SELECTOR)
+      ? element
+      : element.closest(POST_TEXT_SELECTOR);
+
+    if (!(primaryElement instanceof HTMLElement)) {
+      return null;
+    }
+
+    let ancestorMatch = primaryElement.parentElement?.closest(POST_TEXT_SELECTOR);
+
+    while (ancestorMatch instanceof HTMLElement) {
+      primaryElement = ancestorMatch;
+      ancestorMatch = primaryElement.parentElement?.closest(POST_TEXT_SELECTOR);
+    }
+
+    if (isExcludedCommentElement(primaryElement)) {
+      return null;
+    }
+
+    return primaryElement;
+  }
+
   function isProcessablePostTextElement(element) {
     if (!(element instanceof HTMLElement)) {
       return false;
@@ -76,121 +103,11 @@
       return false;
     }
 
-    if (isExcludedCommentElement(element)) {
+    if (getPrimaryPostTextElement(element) !== element) {
       return false;
     }
 
     return getVisibleText(element).length > 0;
-  }
-
-  function collectTextNodes(element) {
-    const textNodes = [];
-    const walker = document.createTreeWalker(
-      element,
-      NodeFilter.SHOW_TEXT,
-      {
-        acceptNode(node) {
-          if (!(node.parentElement instanceof HTMLElement)) {
-            return NodeFilter.FILTER_REJECT;
-          }
-
-          if (!node.nodeValue || !node.nodeValue.trim()) {
-            return NodeFilter.FILTER_REJECT;
-          }
-
-          const parent = node.parentElement;
-          const parentTag = parent.tagName;
-
-          if (
-            parentTag === 'SCRIPT' ||
-            parentTag === 'STYLE' ||
-            parentTag === 'NOSCRIPT'
-          ) {
-            return NodeFilter.FILTER_REJECT;
-          }
-
-          if (parent.closest('button, [role="button"], [contenteditable="true"]')) {
-            return NodeFilter.FILTER_REJECT;
-          }
-
-          return NodeFilter.FILTER_ACCEPT;
-        },
-      }
-    );
-
-    let currentNode = walker.nextNode();
-
-    while (currentNode) {
-      textNodes.push(currentNode);
-      currentNode = walker.nextNode();
-    }
-
-    return textNodes;
-  }
-
-  function isEllipsisOnlyText(text) {
-    return /^[.\u2026]+$/.test(text.trim());
-  }
-
-  function getTextNodeReplacementScore(textNode) {
-    if (!(textNode.parentElement instanceof HTMLElement)) {
-      return Number.NEGATIVE_INFINITY;
-    }
-
-    const parent = textNode.parentElement;
-    const textValue = textNode.nodeValue?.trim() || '';
-    const style = window.getComputedStyle(parent);
-    const rect = parent.getBoundingClientRect();
-    let score = 0;
-
-    if (!parent.closest('a')) {
-      score += 8;
-    }
-
-    if (!isEllipsisOnlyText(textValue)) {
-      score += 10;
-    } else {
-      score -= 20;
-    }
-
-    if (style.display !== 'none' && style.visibility !== 'hidden') {
-      score += 4;
-    } else {
-      score -= 20;
-    }
-
-    if (rect.width > 4 || rect.height > 4) {
-      score += 12;
-    } else {
-      score -= 10;
-    }
-
-    if (
-      parent.closest('.visually-hidden, .screen-reader-text, .sr-only') ||
-      ((rect.width <= 2 || rect.height <= 2) &&
-        style.overflow === 'hidden' &&
-        (style.clip !== 'auto' || style.clipPath !== 'none'))
-    ) {
-      score -= 30;
-    }
-
-    return score;
-  }
-
-  function selectReplacementTextNode(textNodes) {
-    let bestTextNode = null;
-    let bestScore = Number.NEGATIVE_INFINITY;
-
-    for (const textNode of textNodes) {
-      const score = getTextNodeReplacementScore(textNode);
-
-      if (score > bestScore) {
-        bestScore = score;
-        bestTextNode = textNode;
-      }
-    }
-
-    return bestTextNode || textNodes[0];
   }
 
   function requestTransformedText(originalText) {
@@ -269,74 +186,79 @@
     }, RETRY_DELAY_MS);
   }
 
-  function replaceTextNodes(textNodes, replacementText) {
-    const replacementTarget = selectReplacementTextNode(textNodes);
+  function getReplyElement(element) {
+    const replyElement = getRewriteState(element)?.replyElement;
+    return replyElement instanceof HTMLElement ? replyElement : null;
+  }
 
-    for (const textNode of textNodes) {
-      if (textNode === replacementTarget) {
-        textNode.nodeValue = replacementText;
-      } else {
-        textNode.nodeValue = '';
-      }
+  function styleReplyElement(replyElement) {
+    replyElement.dataset.yappinReply = 'true';
+    replyElement.style.display = 'block';
+    replyElement.style.marginTop = '8px';
+    replyElement.style.paddingLeft = '12px';
+    replyElement.style.borderLeft = '2px solid rgba(0, 0, 0, 0.18)';
+    replyElement.style.fontStyle = 'italic';
+    replyElement.style.whiteSpace = 'pre-wrap';
+    replyElement.style.opacity = '0.9';
+  }
+
+  function removeReplyElement(element) {
+    const replyElement = getReplyElement(element);
+
+    if (replyElement?.isConnected) {
+      replyElement.remove();
+    }
+
+    if (getRewriteState(element)?.replyElement) {
+      updateRewriteState(element, {
+        replyElement: null,
+      });
     }
   }
 
-  function forceReplaceElementText(element, replacementText) {
-    element.textContent = replacementText;
-  }
-
-  function removeCustomToggleButton(element) {
-    if (!(element.parentElement instanceof HTMLElement)) {
-      return;
-    }
-
-    for (const button of element.parentElement.querySelectorAll('button[data-yappin-toggle-for]')) {
-      if (button instanceof HTMLButtonElement) {
-        button.remove();
-      }
-    }
-  }
-
-  function hasAppliedRewrite(element, rewrittenText) {
+  function hasInjectedReply(element, rewrittenText) {
     if (!rewrittenText) {
       return false;
     }
 
-    const currentTextNodes = collectTextNodes(element);
+    const replyElement = getReplyElement(element);
 
-    for (const textNode of currentTextNodes) {
-      const textValue = textNode.nodeValue?.trim() || '';
-
-      if (textValue === rewrittenText || textValue.includes(rewrittenText)) {
-        return true;
-      }
+    if (!(replyElement instanceof HTMLElement) || !replyElement.isConnected) {
+      return false;
     }
 
-    const fullText = typeof element.textContent === 'string' ? element.textContent : '';
-    return fullText.includes(rewrittenText);
+    if (replyElement.parentElement !== element.parentElement) {
+      return false;
+    }
+
+    return replyElement.textContent === rewrittenText;
   }
 
-  function applyReplacementToElement(element, replacementText) {
-    updateRewriteState(element, {
-      ignoreMutationsUntil: performance.now() + 250,
-    });
-    removeCustomToggleButton(element);
-
-    const currentTextNodes = collectTextNodes(element);
-
-    if (currentTextNodes.length === 0) {
-      forceReplaceElementText(element, replacementText);
-      return;
+  function ensureReplyElement(element, rewrittenText) {
+    if (!(element.parentElement instanceof HTMLElement) || !rewrittenText) {
+      return false;
     }
 
-    replaceTextNodes(currentTextNodes, replacementText);
+    let replyElement = getReplyElement(element);
 
-    if (hasAppliedRewrite(element, replacementText)) {
-      return;
+    if (!(replyElement instanceof HTMLElement)) {
+      replyElement = document.createElement('div');
+      styleReplyElement(replyElement);
+      updateRewriteState(element, {
+        replyElement,
+      });
     }
 
-    console.info(`${DEBUG_PREFIX} text node replacement did not stick, forcing element text.`);
-    forceReplaceElementText(element, replacementText);
+    replyElement.textContent = rewrittenText;
+
+    if (
+      replyElement.parentElement !== element.parentElement ||
+      replyElement.previousElementSibling !== element
+    ) {
+      element.insertAdjacentElement('afterend', replyElement);
+    }
+
+    return true;
   }
 
   function markRewriteApplied(element, originalText, replacementText) {
@@ -345,6 +267,7 @@
       rewrittenText: replacementText,
       ignoreMutationsUntil: performance.now() + 250,
     });
+    ensureReplyElement(element, replacementText);
     element.dataset.rewriteStatus = REWRITE_STATUS.done;
     element.dataset.replaced = 'true';
   }
@@ -356,7 +279,7 @@
       return false;
     }
 
-    return !hasAppliedRewrite(element, appliedText);
+    return !hasInjectedReply(element, appliedText);
   }
 
   function reapplyCachedRewrite(element) {
@@ -366,7 +289,7 @@
       return false;
     }
 
-    applyReplacementToElement(element, rewrittenText);
+    ensureReplyElement(element, rewrittenText);
     element.dataset.rewriteStatus = REWRITE_STATUS.done;
     element.dataset.replaced = 'true';
     return true;
@@ -396,12 +319,6 @@
       return;
     }
 
-    const textNodes = collectTextNodes(element);
-
-    if (textNodes.length === 0) {
-      return;
-    }
-
     const nextAttempt = getRewriteAttemptCount(element) + 1;
     element.dataset.rewriteAttempts = String(nextAttempt);
     element.dataset.rewriteStatus = REWRITE_STATUS.pending;
@@ -418,7 +335,6 @@
         return;
       }
 
-      applyReplacementToElement(element, transformedText);
       markRewriteApplied(element, originalText, transformedText);
 
       console.info(`${DEBUG_PREFIX} rewrite applied.`, {
@@ -445,6 +361,22 @@
     for (const candidate of candidates) {
       if (isProcessablePostTextElement(candidate)) {
         void replaceElementText(candidate);
+      }
+    }
+  }
+
+  function cleanupRemovedRoot(root) {
+    if (!(root instanceof Element)) {
+      return;
+    }
+
+    if (root instanceof HTMLElement) {
+      removeReplyElement(root);
+    }
+
+    for (const candidate of root.querySelectorAll(POST_TEXT_SELECTOR)) {
+      if (candidate instanceof HTMLElement) {
+        removeReplyElement(candidate);
       }
     }
   }
@@ -510,6 +442,14 @@
 
             queueRoot(addedNode);
           }
+
+          for (const removedNode of mutation.removedNodes) {
+            if (removedNode.nodeType !== Node.ELEMENT_NODE) {
+              continue;
+            }
+
+            cleanupRemovedRoot(removedNode);
+          }
         }
 
         const mutationTarget =
@@ -521,13 +461,16 @@
           continue;
         }
 
-        const postContainer = mutationTarget.closest(POST_TEXT_SELECTOR);
+        const postContainer = getPrimaryPostTextElement(mutationTarget);
 
         if (postContainer instanceof HTMLElement) {
           scheduleReapply(postContainer);
         }
 
-        if (mutationTarget.matches?.(POST_TEXT_SELECTOR)) {
+        if (
+          mutationTarget.matches?.(POST_TEXT_SELECTOR) &&
+          getPrimaryPostTextElement(mutationTarget) === mutationTarget
+        ) {
           scheduleReapply(mutationTarget);
         }
       }
