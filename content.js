@@ -21,7 +21,6 @@
   const MAX_REWRITE_ATTEMPTS = 2;
   const RETRY_DELAY_MS = 1500;
   const rewriteStateByElement = new WeakMap();
-  let nextToggleId = 1;
   const REWRITE_STATUS = {
     pending: 'pending',
     done: 'done',
@@ -57,14 +56,6 @@
 
     rewriteStateByElement.set(element, nextState);
     return nextState;
-  }
-
-  function getToggleId(element) {
-    if (!element.dataset.yappinToggleId) {
-      element.dataset.yappinToggleId = `yappin-toggle-${nextToggleId++}`;
-    }
-
-    return element.dataset.yappinToggleId;
   }
 
   function shouldIgnoreMutations(element) {
@@ -294,153 +285,64 @@
     element.textContent = replacementText;
   }
 
-  function setCollapsedPresentation(element) {
-    element.style.setProperty('display', '-webkit-box', 'important');
-    element.style.setProperty('-webkit-box-orient', 'vertical', 'important');
-    element.style.setProperty('-webkit-line-clamp', '3', 'important');
-    element.style.setProperty('overflow', 'hidden', 'important');
-    element.style.setProperty('max-height', 'none', 'important');
-    element.style.setProperty('white-space', 'pre-wrap', 'important');
-  }
-
-  function setExpandedPresentation(element) {
-    element.style.setProperty('display', 'block', 'important');
-    element.style.setProperty('-webkit-box-orient', 'initial', 'important');
-    element.style.setProperty('-webkit-line-clamp', 'unset', 'important');
-    element.style.setProperty('overflow', 'visible', 'important');
-    element.style.setProperty('max-height', 'none', 'important');
-    element.style.setProperty('white-space', 'pre-wrap', 'important');
-  }
-
-  function createToggleButton(element) {
-    const button = document.createElement('button');
-    button.type = 'button';
-    button.dataset.yappinToggleFor = getToggleId(element);
-    button.style.setProperty('margin-top', '6px');
-    button.style.setProperty('padding', '0');
-    button.style.setProperty('border', '0');
-    button.style.setProperty('background', 'transparent');
-    button.style.setProperty('font', 'inherit');
-    button.style.setProperty('font-weight', '600');
-    button.style.setProperty('color', '#666666');
-    button.style.setProperty('cursor', 'pointer');
-    button.style.setProperty('display', 'none');
-
-    button.addEventListener('click', (event) => {
-      event.preventDefault();
-      event.stopPropagation();
-
-      const state = getRewriteState(element);
-
-      if (!state?.rewrittenText) {
-        return;
-      }
-
-      updateRewriteState(element, {
-        expanded: !state.expanded,
-        ignoreMutationsUntil: performance.now() + 250,
-      });
-      syncExpandedState(element);
-    });
-
-    return button;
-  }
-
-  function getOrCreateToggleButton(element) {
-    const state = getRewriteState(element);
-
-    if (state?.toggleButton instanceof HTMLButtonElement && state.toggleButton.isConnected) {
-      return state.toggleButton;
-    }
-
+  function removeCustomToggleButton(element) {
     if (!(element.parentElement instanceof HTMLElement)) {
-      return null;
+      return;
     }
 
-    const toggleId = getToggleId(element);
-    let button = element.parentElement.querySelector(
-      `button[data-yappin-toggle-for="${toggleId}"]`
-    );
-
-    if (!(button instanceof HTMLButtonElement)) {
-      button = createToggleButton(element);
-      element.insertAdjacentElement('afterend', button);
+    for (const button of element.parentElement.querySelectorAll('button[data-yappin-toggle-for]')) {
+      if (button instanceof HTMLButtonElement) {
+        button.remove();
+      }
     }
-
-    updateRewriteState(element, { toggleButton: button });
-    return button;
   }
 
-  function syncExpandedState(element) {
-    const state = getRewriteState(element);
-
-    if (!state?.rewrittenText) {
-      return;
+  function hasAppliedRewrite(element, rewrittenText) {
+    if (!rewrittenText) {
+      return false;
     }
 
-    const button = getOrCreateToggleButton(element);
+    const currentTextNodes = collectTextNodes(element);
 
-    setCollapsedPresentation(element);
-    const shouldShowToggle =
-      element.scrollHeight > element.clientHeight + 1 || state.rewrittenText.length > 220;
+    for (const textNode of currentTextNodes) {
+      const textValue = textNode.nodeValue?.trim() || '';
 
-    if (!shouldShowToggle) {
-      setExpandedPresentation(element);
-
-      if (button) {
-        button.style.setProperty('display', 'none');
+      if (textValue === rewrittenText || textValue.includes(rewrittenText)) {
+        return true;
       }
-
-      updateRewriteState(element, { expanded: true });
-      return;
     }
 
-    if (state.expanded) {
-      setExpandedPresentation(element);
-    } else {
-      setCollapsedPresentation(element);
-    }
-
-    if (button) {
-      button.textContent = state.expanded ? 'less' : 'more';
-      button.style.setProperty('display', 'inline-block');
-    }
+    const fullText = typeof element.textContent === 'string' ? element.textContent : '';
+    return fullText.includes(rewrittenText);
   }
 
   function applyReplacementToElement(element, replacementText) {
     updateRewriteState(element, {
       ignoreMutationsUntil: performance.now() + 250,
     });
+    removeCustomToggleButton(element);
 
     const currentTextNodes = collectTextNodes(element);
 
     if (currentTextNodes.length === 0) {
       forceReplaceElementText(element, replacementText);
-      syncExpandedState(element);
       return;
     }
 
     replaceTextNodes(currentTextNodes, replacementText);
 
-    const visibleTextAfterReplace = getVisibleText(element);
-
-    if (!visibleTextAfterReplace || visibleTextAfterReplace === replacementText) {
+    if (hasAppliedRewrite(element, replacementText)) {
       return;
     }
 
-    if (!visibleTextAfterReplace.includes(replacementText)) {
-      console.info(`${DEBUG_PREFIX} text node replacement did not stick, forcing element text.`);
-      forceReplaceElementText(element, replacementText);
-    }
-
-    syncExpandedState(element);
+    console.info(`${DEBUG_PREFIX} text node replacement did not stick, forcing element text.`);
+    forceReplaceElementText(element, replacementText);
   }
 
   function markRewriteApplied(element, originalText, replacementText) {
     updateRewriteState(element, {
       originalText,
       rewrittenText: replacementText,
-      expanded: false,
       ignoreMutationsUntil: performance.now() + 250,
     });
     element.dataset.rewriteStatus = REWRITE_STATUS.done;
@@ -454,7 +356,7 @@
       return false;
     }
 
-    return getVisibleText(element) !== appliedText;
+    return !hasAppliedRewrite(element, appliedText);
   }
 
   function reapplyCachedRewrite(element) {
@@ -518,7 +420,6 @@
 
       applyReplacementToElement(element, transformedText);
       markRewriteApplied(element, originalText, transformedText);
-      syncExpandedState(element);
 
       console.info(`${DEBUG_PREFIX} rewrite applied.`, {
         preview: transformedText.slice(0, 120),
